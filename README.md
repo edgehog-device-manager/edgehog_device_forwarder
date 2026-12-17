@@ -8,6 +8,10 @@
 Proxy server to facilitate communication with Edgehog devices.
 It handles HTTP messages and WebSocket connections between the device and the user client.
 
+HTTP request and response bodies are buffered. Hop-by-hop headers, including
+connection-nominated headers and transfer framing, are removed when forwarding;
+WebSocket upgrade headers are handled separately.
+
 It's only been tested with simple WebSocket connections such as
 [`ttyd`](https://github.com/tsl0922/ttyd), however it should handle arbitrary requests
 as long as you keep in mind its [limitations](#known-issues-and-limitations).

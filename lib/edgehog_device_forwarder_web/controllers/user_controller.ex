@@ -16,6 +16,8 @@ defmodule EdgehogDeviceForwarderWeb.UserController do
 
   plug SessionCookie
 
+  @hop_by_hop_headers ~w(connection keep-alive proxy-authenticate proxy-authorization te trailer transfer-encoding upgrade)
+
   @doc """
   Redirect the request to the appropriate device session.
   """
@@ -53,13 +55,13 @@ defmodule EdgehogDeviceForwarderWeb.UserController do
       case Forwarder.http_to_device(session.session, request, opts) do
         {:respond, response} ->
           conn
-          |> merge_resp_headers(response.headers)
+          |> forward_response_headers(response)
           |> send_resp(response.status_code, response.body)
           |> halt()
 
         {{:upgrade, :websocket}, response, socket_data} ->
           conn
-          |> merge_resp_headers(response.headers)
+          |> forward_response_headers(response)
           |> WebSockAdapter.upgrade(EdgehogDeviceForwarderWeb.UserSocket, socket_data, [])
           |> halt()
 
@@ -76,13 +78,55 @@ defmodule EdgehogDeviceForwarderWeb.UserController do
       path: Enum.join(conn.path_params["path"], "/"),
       method: conn.method,
       query_string: conn.query_string,
-      headers: Map.new(conn.req_headers),
+      headers: request_headers(conn.req_headers),
       body: conn.assigns.body,
       port: port,
       insecure_tls_config: insecure_tls_config
     }
 
     request
+  end
+
+  defp request_headers(headers) do
+    websocket_upgrade? =
+      "upgrade" in header_tokens(headers, "connection") and
+        "websocket" in header_tokens(headers, "upgrade")
+
+    headers = headers |> strip_hop_by_hop_headers() |> Map.new()
+
+    if websocket_upgrade? do
+      headers |> Map.put("connection", "upgrade") |> Map.put("upgrade", "websocket")
+    else
+      headers
+    end
+  end
+
+  defp forward_response_headers(conn, response) do
+    conn =
+      conn
+      |> Map.update!(:resp_headers, &strip_hop_by_hop_headers/1)
+      |> merge_resp_headers(strip_hop_by_hop_headers(response.headers))
+
+    if conn.method == "HEAD" or response.status_code == 304 do
+      conn
+    else
+      delete_resp_header(conn, "content-length")
+    end
+  end
+
+  defp strip_hop_by_hop_headers(headers) do
+    headers = Enum.map(headers, fn {name, value} -> {String.downcase(name, :ascii), value} end)
+    excluded = MapSet.new(@hop_by_hop_headers ++ header_tokens(headers, "connection"))
+    Enum.reject(headers, fn {name, _} -> MapSet.member?(excluded, name) end)
+  end
+
+  defp header_tokens(headers, name) do
+    for {header, value} <- headers,
+        String.downcase(header, :ascii) == name,
+        token <- String.split(value, ","),
+        token = token |> String.trim() |> String.downcase(:ascii),
+        token != "",
+        do: token
   end
 
   @spec fetch_port(integer) :: {:ok, integer} | {:error, :invalid_request_port}
